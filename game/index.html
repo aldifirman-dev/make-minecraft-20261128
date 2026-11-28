@@ -64,10 +64,11 @@
   #hotbar-label { position: absolute; left: 50%; bottom: 92px; transform: translateX(-50%);
     font-size: 12px; letter-spacing: 2px; color: var(--dim); text-transform: uppercase; }
 
-  #flip-btn { position: absolute; right: 20px; bottom: 22px; pointer-events: auto; cursor: pointer;
+  #flip-btn { position: fixed; right: 20px; bottom: 22px; z-index: 36; pointer-events: auto; cursor: pointer;
     border: 1px solid var(--line); background: rgba(10, 24, 34, 0.82); color: var(--mint);
     border-radius: 10px; padding: 10px 16px; font: inherit; font-size: 13px; letter-spacing: 1.5px;
     font-weight: bold; text-transform: uppercase; }
+  #flip-btn.hidden { display: none; }
   #flip-btn:hover { background: rgba(22, 52, 66, 0.9); }
   #flip-btn b { color: var(--text); }
 
@@ -148,8 +149,8 @@
   <div id="toast"></div>
   <div id="hotbar-label">Blocks</div>
   <div id="hotbar"></div>
-  <button id="flip-btn" type="button"><b>G</b> · Flip gravity</button>
 </div>
+<button id="flip-btn" class="hidden" type="button"><b>G</b> · Flip gravity</button>
 <div id="vignette"></div>
 
 <section id="title-screen" class="overlay veil">

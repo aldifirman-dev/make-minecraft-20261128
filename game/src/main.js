@@ -43,6 +43,7 @@ document.getElementById('pause-restart').addEventListener('click', () => game.re
 document.getElementById('win-restart').addEventListener('click', () => game.restart());
 document.getElementById('lose-restart').addEventListener('click', () => game.restart());
 document.getElementById('flip-btn').addEventListener('click', () => {
+  if (game.mode === 'paused') game.start();
   if (game.mode === 'play') {
     game.flipGravity();
     if (!shot) input.requestLock();
@@ -70,7 +71,7 @@ function updateCamera(dt) {
 if (shot) {
   game.onEnterPlay = null;
   game.onLeavePlay = null;
-  document.getElementById('flip-btn').style.display = 'none';
+  document.getElementById('flip-btn').classList.add('hidden');
   stageShot(shot, game, view);
 }
 

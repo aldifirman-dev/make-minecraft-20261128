@@ -23,6 +23,7 @@ export class Hud {
     this.vignette = $('vignette');
     this.voidWarn = $('void-warn');
     this.hotbar = $('hotbar');
+    this.flipButton = $('flip-btn');
     this.screens = {
       title: $('title-screen'),
       pause: $('pause-screen'),
@@ -65,6 +66,7 @@ export class Hud {
     }
     // The HUD stays up while paused so the on-screen flip button can be reached.
     this.root.classList.toggle('hidden', !['play', 'paused'].includes(name));
+    this.flipButton.classList.toggle('hidden', !['play', 'paused'].includes(name));
     if (name !== 'play') {
       this.vignette.classList.remove('on');
       this.voidWarn.classList.remove('on');
