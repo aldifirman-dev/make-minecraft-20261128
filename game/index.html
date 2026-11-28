@@ -3,14 +3,219 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pocket Quarry</title>
+<title>Flipstone Isles</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #11141b; }
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; }
+  :root {
+    --ink: #101a26;
+    --panel: rgba(10, 22, 33, 0.78);
+    --line: rgba(126, 240, 224, 0.35);
+    --mint: #7ef0e0;
+    --rose: #ff8ad8;
+    --gold: #ffd479;
+    --text: #eaf5f7;
+    --dim: #9fb4c2;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1520; color: var(--text);
+    font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif; }
+  canvas#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+  .overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    padding: 24px; z-index: 30; }
+  .overlay.hidden { display: none; }
+  .veil { background: radial-gradient(ellipse at 50% 45%, rgba(11, 24, 35, 0.3), rgba(6, 13, 21, 0.78)); }
+
+  /* ---------- HUD ---------- */
+  #hud { position: fixed; inset: 0; z-index: 10; pointer-events: none; }
+  #hud.hidden { display: none; }
+  .plate { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 9px 13px; backdrop-filter: blur(3px); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28); }
+  #stats { position: absolute; top: 18px; left: 18px; display: flex; gap: 10px; align-items: flex-start; }
+  #shard-box { min-width: 152px; }
+  #shard-count { font-size: 24px; font-weight: bold; color: var(--mint); letter-spacing: 0.5px; }
+  #shard-count small { font-size: 13px; color: var(--dim); font-weight: normal; }
+  #hearts { font-size: 20px; letter-spacing: 2px; color: #ff6f8a; margin-top: 4px; text-shadow: 0 0 8px rgba(255, 90, 120, 0.4); }
+  #hearts .empty { color: rgba(255, 255, 255, 0.16); text-shadow: none; }
+  #grav-box { position: absolute; top: 18px; right: 18px; text-align: right; min-width: 150px; }
+  #timer { font-size: 21px; font-variant-numeric: tabular-nums; letter-spacing: 1px; }
+  #gravity { margin-top: 3px; font-size: 13px; letter-spacing: 1.4px; color: var(--mint); font-weight: bold; }
+  #gravity.up { color: var(--rose); }
+  #gravity.up .arrow { display: inline-block; animation: float 1.1s ease-in-out infinite alternate; }
+  @keyframes float { from { transform: translateY(2px); } to { transform: translateY(-3px); } }
+
+  #crosshair { position: absolute; left: 50%; top: 50%; width: 22px; height: 22px;
+    transform: translate(-50%, -50%); opacity: 0.9; }
+  #crosshair::before, #crosshair::after { content: ""; position: absolute; background: #fff;
+    box-shadow: 0 0 3px rgba(0, 0, 0, 0.9); }
+  #crosshair::before { left: 10px; top: 2px; width: 2px; height: 18px; }
+  #crosshair::after { top: 10px; left: 2px; height: 2px; width: 18px; }
+
+  #hotbar { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%);
+    display: flex; gap: 7px; pointer-events: auto; }
+  .slot { width: 62px; height: 66px; border-radius: 9px; border: 2px solid rgba(255, 255, 255, 0.16);
+    background: rgba(8, 18, 27, 0.72); display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 3px; position: relative; cursor: pointer; transition: transform 0.08s; }
+  .slot.active { border-color: var(--mint); transform: translateY(-5px);
+    box-shadow: 0 0 14px rgba(126, 240, 224, 0.35); }
+  .slot .swatch { width: 28px; height: 28px; border-radius: 5px; border: 1px solid rgba(0, 0, 0, 0.35); }
+  .slot .count { font-size: 12px; color: var(--text); font-variant-numeric: tabular-nums; }
+  .slot .key { position: absolute; top: 2px; left: 5px; font-size: 10px; color: var(--dim); }
+  .slot.empty-slot .swatch { opacity: 0.3; }
+  #hotbar-label { position: absolute; left: 50%; bottom: 92px; transform: translateX(-50%);
+    font-size: 12px; letter-spacing: 2px; color: var(--dim); text-transform: uppercase; }
+
+  #flip-btn { position: absolute; right: 20px; bottom: 22px; pointer-events: auto; cursor: pointer;
+    border: 1px solid var(--line); background: rgba(10, 24, 34, 0.82); color: var(--mint);
+    border-radius: 10px; padding: 10px 16px; font: inherit; font-size: 13px; letter-spacing: 1.5px;
+    font-weight: bold; text-transform: uppercase; }
+  #flip-btn:hover { background: rgba(22, 52, 66, 0.9); }
+  #flip-btn b { color: var(--text); }
+
+  #toast { position: absolute; left: 50%; bottom: 170px; transform: translateX(-50%);
+    font-size: 17px; letter-spacing: 1px; text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85); opacity: 0;
+    transition: opacity 0.25s; text-align: center; }
+  #toast.show { opacity: 1; }
+  #toast .hint { display: block; font-size: 12px; color: var(--dim); margin-top: 3px; letter-spacing: 0.5px; }
+
+  #vignette { position: fixed; inset: 0; z-index: 12; pointer-events: none; opacity: 0;
+    transition: opacity 0.3s; background: radial-gradient(ellipse at center, transparent 45%, rgba(150, 20, 40, 0.55)); }
+  #vignette.on { opacity: 1; }
+  #void-warn { position: absolute; left: 50%; top: 24%; transform: translateX(-50%);
+    color: #ffb0b8; font-size: 15px; letter-spacing: 2px; text-transform: uppercase; opacity: 0;
+    transition: opacity 0.2s; text-shadow: 0 0 12px rgba(255, 80, 100, 0.7); }
+  #void-warn.on { opacity: 1; }
+
+  /* ---------- title ---------- */
+  .title-wrap { text-align: center; max-width: 860px; }
+  .eyebrow { font-size: 12px; letter-spacing: 5px; color: var(--mint); text-transform: uppercase; margin-bottom: 10px; }
+  h1 { margin: 0; font-size: clamp(52px, 9vw, 104px); line-height: 0.92; letter-spacing: 5px;
+    font-weight: 900; color: #f4fbfc; text-shadow: 0 6px 0 rgba(6, 18, 26, 0.55), 0 0 42px rgba(126, 240, 224, 0.32); }
+  h1 span { color: var(--mint); }
+  .tagline { margin: 14px 0 0; font-size: 18px; color: #cfe6ea; letter-spacing: 0.4px; }
+  .twist-box { margin: 22px auto 0; max-width: 660px; border: 1px solid rgba(255, 138, 216, 0.35);
+    border-radius: 12px; padding: 13px 18px; background: rgba(30, 12, 32, 0.42); font-size: 14px; line-height: 1.5;
+    color: #f1dceb; }
+  .twist-box b { color: var(--rose); letter-spacing: 1px; }
+  .controls { margin: 20px auto 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 26px; max-width: 640px; text-align: left; font-size: 13px; color: #c3d8dd; }
+  .controls div { display: flex; gap: 8px; align-items: baseline; }
+  .controls kbd { background: rgba(255, 255, 255, 0.11); border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 4px; padding: 1px 6px; font-family: inherit; font-size: 11px; letter-spacing: 0.5px;
+    min-width: 60px; text-align: center; color: var(--text); }
+  .play-hint { margin-top: 28px; font-size: 19px; letter-spacing: 2px; color: var(--text);
+    animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+  .fineprint { margin-top: 12px; font-size: 11px; color: #86a0ac; letter-spacing: 0.8px; }
+
+  /* ---------- screens ---------- */
+  .card { width: min(560px, 92vw); background: rgba(9, 20, 29, 0.93); border: 1px solid var(--line);
+    border-radius: 16px; padding: 30px 34px; text-align: center; box-shadow: 0 24px 80px rgba(0, 0, 0, 0.6); }
+  .card h2 { margin: 0 0 8px; font-size: 38px; letter-spacing: 3px; line-height: 1.05; }
+  .card p { margin: 6px 0; color: var(--dim); font-size: 14px; line-height: 1.5; }
+  .card .score { display: flex; justify-content: center; gap: 26px; margin: 20px 0 6px; }
+  .card .score div { font-size: 12px; letter-spacing: 2px; color: var(--dim); text-transform: uppercase; }
+  .card .score strong { display: block; font-size: 30px; color: var(--mint); letter-spacing: 1px; margin-top: 3px; }
+  .card.win h2 { color: var(--mint); }
+  .card.lose h2 { color: #ff8f9f; }
+  .card.pause h2 { color: var(--text); }
+  button.big { margin-top: 18px; font: inherit; font-size: 15px; font-weight: bold; letter-spacing: 2px;
+    text-transform: uppercase; color: #062024; background: var(--mint); border: 0; border-radius: 9px;
+    padding: 12px 26px; cursor: pointer; }
+  button.big:hover { filter: brightness(1.08); }
+  button.ghost { margin-top: 12px; font: inherit; font-size: 12px; letter-spacing: 1.5px; color: var(--dim);
+    background: transparent; border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 8px;
+    padding: 8px 16px; cursor: pointer; display: block; margin-left: auto; margin-right: auto; }
+  .keys { margin-top: 16px; font-size: 12px; color: #8ba6b2; letter-spacing: 0.5px; line-height: 1.8; }
+  .keys b { color: #d6e8ec; }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="Pocket Quarry: dig through the block ground, place blocks and bring up six gems"></canvas>
+<canvas id="view" aria-label="Flipstone Isles: a voxel island archipelago where gravity flips"></canvas>
+
+<div id="hud" class="hidden">
+  <div id="stats">
+    <div class="plate" id="shard-box">
+      <div id="shard-count">0 <small>/ 8 sky-shards</small></div>
+      <div id="hearts"></div>
+    </div>
+  </div>
+  <div id="grav-box" class="plate">
+    <div id="timer">00:00</div>
+    <div id="gravity"><span class="arrow">▼</span> GRAVITY DOWN</div>
+  </div>
+  <div id="crosshair"></div>
+  <div id="void-warn">The mist is pulling you in</div>
+  <div id="toast"></div>
+  <div id="hotbar-label">Blocks</div>
+  <div id="hotbar"></div>
+  <button id="flip-btn" type="button"><b>G</b> · Flip gravity</button>
+</div>
+<div id="vignette"></div>
+
+<section id="title-screen" class="overlay veil">
+  <div class="title-wrap">
+    <div class="eyebrow">A voxel archipelago, upside down</div>
+    <h1>FLIP<span>STONE</span> ISLES</h1>
+    <p class="tagline">Mine the isles. Find the sky-shards. Mind which way is down.</p>
+    <div class="twist-box">
+      <b>THE TWIST · PRESS G</b><br>
+      Gravity can be flipped. Fall <em>up</em> and land on the underside of the mirrored sky island,
+      where every block mines and places the same — but your feet point at the clouds.
+      Eight glowing sky-shards are hidden up there.
+    </div>
+    <div class="controls">
+      <div><kbd>W A S D</kbd> walk</div>
+      <div><kbd>Mouse</kbd> look · click to lock</div>
+      <div><kbd>Space</kbd> jump (away from gravity)</div>
+      <div><kbd>Left click</kbd> mine a block</div>
+      <div><kbd>Right click</kbd> place a block</div>
+      <div><kbd>1 – 6</kbd> pick a block</div>
+      <div><kbd>G</kbd> flip gravity</div>
+      <div><kbd>R</kbd> restart · <kbd>Esc</kbd> menu</div>
+    </div>
+    <div class="play-hint">Click to play</div>
+    <div class="fineprint">5 hearts · 8 sky-shards · the void mist takes a heart each time you fall out of the isles</div>
+  </div>
+</section>
+
+<section id="pause-screen" class="overlay veil hidden">
+  <div class="card pause">
+    <h2>PAUSED</h2>
+    <p>Gravity is <b id="pause-grav">down</b>. Sky-shards found: <b id="pause-shards">0 of 8</b>.</p>
+    <div class="keys"><b>WASD</b> walk · <b>Left click</b> mine · <b>Right click</b> place<br>
+      <b>1–6</b> blocks · <b>G</b> flip gravity · <b>R</b> restart</div>
+    <button class="big" id="resume-btn" type="button">Back to the isles</button>
+    <button class="ghost" id="pause-restart" type="button">Restart this run</button>
+  </div>
+</section>
+
+<section id="win-screen" class="overlay veil hidden">
+  <div class="card win">
+    <h2>ISLES RESTORED</h2>
+    <p>All eight sky-shards are yours. The skies hang right again.</p>
+    <div class="score">
+      <div>Score<strong id="win-score">0</strong></div>
+      <div>Time<strong id="win-time">0:00</strong></div>
+      <div>Shards<strong>8</strong></div>
+    </div>
+    <p class="keys">Hearts left: <b id="win-hearts">5</b> · Blocks mined: <b id="win-dug">0</b></p>
+    <button class="big" id="win-restart" type="button">Play again</button>
+  </div>
+</section>
+
+<section id="lose-screen" class="overlay veil hidden">
+  <div class="card lose">
+    <h2>LOST TO THE MIST</h2>
+    <p>The void took the last of your hearts. The isles keep their shards.</p>
+    <div class="score">
+      <div>Shards<strong id="lose-shards">0</strong></div>
+      <div>Time<strong id="lose-time">0:00</strong></div>
+      <div>Mined<strong id="lose-dug">0</strong></div>
+    </div>
+    <button class="big" id="lose-restart" type="button">Try again</button>
+  </div>
+</section>
+
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>
