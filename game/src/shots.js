@@ -1,62 +1,221 @@
-// Screenshot staging for ?shot=start|play|flip|end&seed=N. Each scene starts a fresh world from the
-// seed and drives the real rules forward with a stand-in for the keyboard, so a screenshot shows a
-// run the game can actually produce: a worked patch of island, a gravity flip onto the sky island,
-// or the win screen.
-import { PHYSICS, SHARD } from './config.js';
+// Screenshot staging for ?shot=start|play|flip|end&seed=N. A scene always begins with a fresh run
+// from the seed and then drives the real rules, so every screenshot is a state the game can reach:
+// a worked patch of island, a perch on the underside of the sky island, or the win screen.
+//
+// The flip scene is the fiddly one. Standing under the mirrored island, the camera hangs only a
+// block and a half below the turf, so a shot aimed at the horizon is mostly empty sky. The planner
+// below searches the hanging ceiling for a vantage point that keeps a lodged sky-shard, a mirrored
+// tree and a little freshly placed ledge inside one 74-degree frame at the same time: it projects
+// all three into camera space with the same arithmetic the renderer uses and scores the result.
+import { LEAVES, PHYSICS, SHARD, WOOD } from './config.js';
 
-/** Slide along the ceiling to a point `blocks` closer to the island's rim, still flipped. */
-function stepOutToRim(game, target, blocks) {
-  const dx = target.x - 40;
-  const dz = target.z - 40;
-  const len = Math.hypot(dx, dz) || 1;
-  const px = Math.round(target.x + (dx / len) * blocks);
-  const pz = Math.round(target.z + (dz / len) * blocks);
-  let ceiling = -1;
-  for (let y = 45; y < 76; y += 1) {
-    if (game.world.isSolid(px, y, pz)) { ceiling = y; break; }
-  }
-  if (ceiling < 0) return false;
-  const player = game.player;
-  player.pos = { x: px + 0.5, y: ceiling - PHYSICS.height / 2 - 0.03, z: pz + 0.5 };
-  player.vel = { x: 0, y: 0, z: 0 };
-  player.flipped = true;
-  player.grounded = true;
-  player.yaw = Math.atan2(-dx, -dz);
-  player.pitch = -0.2;
-  return true;
+const TAU = Math.PI * 2;
+const FOV = (74 * Math.PI) / 180;
+const HALF_TAN = Math.tan(FOV / 2);
+const CEILING_FLOOR = 42;
+
+// ------------------------------------------------------------------ vectors
+
+const sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
+const dot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+const cross = (a, b) => ({
+  x: a.y * b.z - a.z * b.y,
+  y: a.z * b.x - a.x * b.z,
+  z: a.x * b.y - a.y * b.x,
+});
+const clamped = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+function unit(v) {
+  const length = Math.hypot(v.x, v.y, v.z) || 1;
+  return { x: v.x / length, y: v.y / length, z: v.z / length };
 }
 
-/** The nearest sky-shard still in the ceiling, other than the one just mined. */
-function nextShardAhead(game, target) {
-  let best = null;
-  let bestDistance = Infinity;
-  for (const [x, y, z] of game.world.shardBlocks) {
-    if (x === target.x && y === target.y && z === target.z) continue;
-    if (game.world.get(x, y, z) !== SHARD) continue;
-    const distance = Math.hypot(x - target.x, z - target.z);
-    if (distance < 5 || distance > 26) continue;
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      best = [x, y, z];
+// ------------------------------------------------------------------ camera space
+
+/** The three axes the screen is measured along for an eye looking at a target, upright in the world. */
+function aimFrame(eye, target) {
+  const forward = unit(sub(target, eye));
+  const right = unit(cross(forward, { x: 0, y: 1, z: 0 }));
+  return { eye, forward, right, up: cross(right, forward) };
+}
+
+/**
+ * A world point in normalised screen space: x and y run -1 to 1 across the frame, depth is how far
+ * in front of the eye it sits, or null when it is behind the lens.
+ */
+function toScreen(frame, point, aspect) {
+  const offset = sub(point, frame.eye);
+  const depth = dot(offset, frame.forward);
+  if (depth <= 0.06) return null;
+  return {
+    x: dot(offset, frame.right) / (depth * HALF_TAN * aspect),
+    y: dot(offset, frame.up) / (depth * HALF_TAN),
+    depth,
+  };
+}
+
+/** The eight corners of a voxel cell. */
+function cellCorners(x, y, z) {
+  const corners = [];
+  for (const dx of [-0.5, 0.5]) {
+    for (const dy of [-0.5, 0.5]) {
+      for (const dz of [-0.5, 0.5]) corners.push({ x: x + dx, y: y + dy, z: z + dz });
     }
   }
-  return best;
+  return corners;
 }
 
-/** The closest block of isleleaf hanging under the sky island, to aim the flip shot at. */
-function nearestMirroredLeaves(game, x, z) {
+/** How a set of cells lands on screen: how much of it is framed, and the box it covers. */
+function screenBox(frame, cells, aspect) {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let inside = 0;
+  let total = 0;
+  for (const [x, y, z] of cells) {
+    for (const corner of cellCorners(x + 0.5, y + 0.5, z + 0.5)) {
+      const spot = toScreen(frame, corner, aspect);
+      total += 1;
+      if (!spot) continue;
+      if (Math.abs(spot.x) <= 1 && Math.abs(spot.y) <= 1) inside += 1;
+      minX = Math.min(minX, spot.x);
+      maxX = Math.max(maxX, spot.x);
+      minY = Math.min(minY, spot.y);
+      maxY = Math.max(maxY, spot.y);
+    }
+  }
+  const framed = (Math.min(1, maxX) - Math.max(-1, minX)) * (Math.min(1, maxY) - Math.max(-1, minY));
+  return { minX, maxX, minY, maxY, inside, total, framed: Math.max(0, framed) };
+}
+
+// ------------------------------------------------------------------ the ceiling
+
+/**
+ * The lowest block of the mirrored island in a column, found by walking down its body from a few
+ * blocks above `referenceY`. Null when that column has no ceiling there. Tree trunks that touch a
+ * column make the walk run long, so callers compare the result with the reference height.
+ */
+function ceilingUnder(world, x, z, referenceY) {
+  let y = referenceY + 3;
+  if (!world.isSolid(x, y, z)) return null;
+  while (y > CEILING_FLOOR && world.isSolid(x, y - 1, z)) y -= 1;
+  return y;
+}
+
+/** True when a standing body fits under the ceiling at this column. */
+function bodyRoom(world, x, z, ceilingY) {
+  return !world.isSolid(x, ceilingY - 1, z) && !world.isSolid(x, ceilingY - 2, z);
+}
+
+/**
+ * Every tree hanging from the sky island's underside: a run of at least three driftwood blocks whose
+ * top is bedded in the ceiling, with a crown of isleleaf below it. Each entry names the trunk and the
+ * leaf cells, so the planner can frame the whole tree rather than guess where it is.
+ */
+function hangingTrees(world) {
+  const trees = [];
+  for (let x = 6; x < world.sizeX - 6; x += 1) {
+    for (let z = 6; z < world.sizeZ - 6; z += 1) {
+      for (let y = CEILING_FLOOR + 2; y < 70; y += 1) {
+        if (world.get(x, y, z) !== WOOD) continue;
+        if (!world.isSolid(x, y + 1, z)) continue;
+        let bottom = y;
+        while (bottom > CEILING_FLOOR && world.get(x, bottom - 1, z) === WOOD) bottom -= 1;
+        if (y - bottom + 1 < 3) continue;
+        const leaves = [];
+        for (let dy = 0; dy >= -5; dy -= 1) {
+          for (let dx = -3; dx <= 3; dx += 1) {
+            for (let dz = -3; dz <= 3; dz += 1) {
+              if (world.get(x + dx, y + dy, z + dz) === LEAVES) leaves.push([x + dx, y + dy, z + dz]);
+            }
+          }
+        }
+        if (leaves.length < 6) continue;
+        trees.push({ trunk: [x, y, z], top: y, bottom, leaves });
+      }
+    }
+  }
+  return trees;
+}
+
+/** Every trunk cell of a tree, top to bottom. */
+function trunkCells(tree) {
+  const cells = [];
+  for (let y = tree.bottom; y <= tree.top; y += 1) cells.push([tree.trunk[0], y, tree.trunk[2]]);
+  return cells;
+}
+
+/** The cells a tree occupies, trunk and crown, for framing checks. */
+function treeCells(tree) {
+  return tree.leaves.concat(trunkCells(tree));
+}
+
+/**
+ * Search the hanging ceiling for a perch that frames one glowing shard, one hanging tree and the
+ * ledge the staging will build. Candidates are scored on how much of the frame the tree covers and
+ * how close the shard sits to the middle, and rejected unless all of the tree is inside the lens.
+ */
+function planCeilingShot(game) {
   const world = game.world;
+  const aspect = window.innerWidth / window.innerHeight;
+  const shards = world.shardBlocks.filter(
+    ([x, y, z]) => y > CEILING_FLOOR && world.get(x, y, z) === SHARD && world.isSolid(x, y + 1, z),
+  );
+  const trees = hangingTrees(world);
   let best = null;
-  let bestDistance = Infinity;
-  for (let bx = x - 26; bx <= x + 26; bx += 1) {
-    for (let bz = z - 26; bz <= z + 26; bz += 1) {
-      for (let by = 45; by <= 60; by += 1) {
-        if (world.get(bx, by, bz) !== 5) continue;
-        const distance = Math.hypot(bx - x, bz - z);
-        if (distance < 6.5) continue;
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          best = [bx, by, bz];
+
+  for (const [sx, sy, sz] of shards) {
+    const shardCentre = { x: sx + 0.5, y: sy + 0.62, z: sz + 0.5 };
+    const nearby = trees
+      .map((tree) => ({
+        tree,
+        gap: Math.hypot(tree.trunk[0] - sx, tree.trunk[2] - sz),
+      }))
+      .filter((entry) => entry.gap >= 3 && entry.gap <= 18)
+      .sort((a, b) => a.gap - b.gap)
+      .slice(0, 5);
+
+    for (const { tree } of nearby) {
+      const framedTree = treeCells(tree);
+      for (let reach = 4; reach <= 9; reach += 1) {
+        for (let step = 0; step < 24; step += 1) {
+          const angle = (step / 24) * TAU;
+          const x = Math.round(sx + Math.cos(angle) * reach);
+          const z = Math.round(sz + Math.sin(angle) * reach);
+          if (x < 4 || z < 4 || x > world.sizeX - 4 || z > world.sizeZ - 4) continue;
+          const ceilingY = ceilingUnder(world, x, z, sy);
+          if (ceilingY === null || Math.abs(ceilingY - sy) > 1) continue;
+          if (!bodyRoom(world, x, z, ceilingY)) continue;
+
+          const eye = { x: x + 0.5, y: ceilingY - 1.5, z: z + 0.5 };
+          // Aim between the shard and the tree, biased to the shard so it stays near the middle.
+          const target = {
+            x: shardCentre.x + (tree.trunk[0] + 0.5 - shardCentre.x) * 0.22,
+            y: shardCentre.y + (tree.top - sy) * 0.05,
+            z: shardCentre.z + (tree.trunk[2] + 0.5 - shardCentre.z) * 0.22,
+          };
+          const frame = aimFrame(eye, target);
+          const shardSpot = toScreen(frame, shardCentre, aspect);
+          if (!shardSpot || shardSpot.depth < 2.6 || shardSpot.depth > 12) continue;
+          if (Math.abs(shardSpot.x) > 0.5 || shardSpot.y > 0.55 || shardSpot.y < -0.42) continue;
+
+          const treeBox = screenBox(frame, framedTree, aspect);
+          if (treeBox.inside / treeBox.total < 0.82) continue;
+          if (treeBox.minX < -0.99 || treeBox.maxX > 0.99) continue;
+          if (treeBox.minY < -1.02 || treeBox.maxY > 1) continue;
+
+          // The shard must sit against more ceiling, not against open sky: look just over its top
+          // and require the island to be there within a short distance.
+          const overShard = unit(sub({ x: shardCentre.x, y: shardCentre.y + 1.8, z: shardCentre.z }, eye));
+          const backdrop = world.raycast(eye, overShard, 30);
+          if (!backdrop || backdrop.distance > 26) continue;
+
+          const score = treeBox.framed * 1.2 + (11 - shardSpot.depth) * 0.16
+            - Math.abs(shardSpot.x) * 0.4 - Math.abs(shardSpot.y - 0.05) * 0.2;
+          if (!best || score > best.score) {
+            best = { score, shard: [sx, sy, sz], tree, framedTree, stand: { x, z, ceilingY }, eye, frame };
+          }
         }
       }
     }
@@ -64,41 +223,115 @@ function nearestMirroredLeaves(game, x, z) {
   return best;
 }
 
-/** Stands in for Input: records queued keys and held movement, with no browser involved. */
-class StageControls {
-  constructor() {
-    this.queue = new Set();
-    this.held = new Set();
-    this.digHeld = false;
-    this.placeHeld = false;
-    this.lookDX = 0;
-    this.lookDY = 0;
-    this.jump = false;
-    this.forward = 0;
-    this.strafe = 0;
+/**
+ * Pick three cells for a hanging ledge: two blocks side by side against the ceiling and one under the
+ * first, on whichever side of the view leaves them low in the frame and clear of the shard and tree.
+ */
+function planLedge(game, plan) {
+  const world = game.world;
+  const aspect = window.innerWidth / window.innerHeight;
+  const shardSpot = toScreen(plan.frame, plan.shardCentre, aspect);
+  const slots = [0, 1, 4]; // loam, palestone, sunstrand: three readable colours
+  let best = null;
+
+  // Walk a ring of ceiling columns around the player and keep the ledge that frames best: fully
+  // inside the lens, low in the picture, small enough not to steal the shot, clear of the shard.
+  for (let ring = 3; ring <= 6; ring += 1) {
+    for (let step = 0; step < 32; step += 1) {
+      const angle = (step / 32) * TAU;
+      const bx = Math.round(plan.stand.x + Math.cos(angle) * ring);
+      const bz = Math.round(plan.stand.z + Math.sin(angle) * ring);
+      const ceilingY = ceilingUnder(world, bx, bz, plan.shard[1]);
+      if (ceilingY === null) continue;
+      const cells = [
+        [bx, ceilingY - 1, bz],
+        [bx + 1, ceilingY - 1, bz],
+        [bx, ceilingY - 2, bz],
+      ];
+      let usable = true;
+      for (const [cx, cy, cz] of cells) {
+        if (!world.inside(cx, cy, cz) || world.get(cx, cy, cz) !== 0) usable = false;
+        if (game.player.overlapsBlock(cx, cy, cz)) usable = false;
+      }
+      if (!usable) continue;
+      if (!world.isSolid(cells[0][0], cells[0][1] + 1, cells[0][2])) continue;
+      if (!world.isSolid(cells[1][0], cells[1][1] + 1, cells[1][2])) continue;
+
+      const box = screenBox(plan.frame, cells, aspect);
+      if (box.maxY > 0.32 || box.minY < -1.2) continue;
+      const area = (box.maxX - box.minX) * (box.maxY - box.minY);
+      if (area > 0.4) continue;
+      const covered = box.inside / box.total;
+      if (covered < 0.55) continue;
+      const hidesShard = shardSpot && shardSpot.x > box.minX - 0.12 && shardSpot.x < box.maxX + 0.12
+        && shardSpot.y > box.minY - 0.12 && shardSpot.y < box.maxY + 0.12;
+      if (hidesShard) continue;
+      const score = covered * 2 - Math.abs(area - 0.2) - Math.abs(box.minY + 0.6) * 0.15;
+      if (!best || score > best.score) best = { score, cells, slots };
+    }
+  }
+  return best ? { cells: best.cells, slots: best.slots } : null;
+}
+
+/** The scene the flip screenshot shows: a perch, a glowing shard, a hanging tree and a new ledge. */
+function stageCeilingPerch(game) {
+  game.start();
+  const plan = planCeilingShot(game);
+  if (!plan) return null;
+
+  const player = game.player;
+  player.pos = {
+    x: plan.stand.x + 0.5,
+    y: plan.stand.ceilingY - PHYSICS.height / 2 - 0.02,
+    z: plan.stand.z + 0.5,
+  };
+  player.vel = { x: 0, y: 0, z: 0 };
+  player.flipped = false;
+  player.grounded = true;
+  // The real rule flips gravity, chimes the HUD and shows the toast; the staging only keeps the
+  // body from sliding back down before the frame is taken.
+  game.flipGravity();
+  player.grounded = true;
+  player.vel.y = 0;
+
+  const built = [];
+  const ledge = planLedge(game, { ...plan, shardCentre: { x: plan.shard[0] + 0.5, y: plan.shard[1] + 0.62, z: plan.shard[2] + 0.5 } });
+  if (ledge) {
+    ledge.cells.forEach(([x, y, z], index) => {
+      if (game.placeBlockAt(x, y, z, ledge.slots[index])) built.push([x, y, z]);
+    });
   }
 
-  press(code) { this.queue.add(code); }
-  took(code) { return this.queue.delete(code); }
-  takeLook() { const look = { dx: this.lookDX, dy: this.lookDY }; this.lookDX = 0; this.lookDY = 0; return look; }
-  move() { return { forward: this.forward, strafe: this.strafe }; }
+  const forward = plan.frame.forward;
+  player.yaw = Math.atan2(-forward.x, -forward.z);
+  player.pitch = Math.asin(clamped(forward.y, -0.99, 0.99));
+
+  game.time = 96;
+  settleChunks(game.view);
+  game.view.clearParticles();
+  game.hit = game.aim();
+  game.hud.update(game.snapshot());
+  game.hud.toast(
+    'Upside-down footing',
+    'Placed blocks hang from the turf — the shard is still in its socket',
+  );
+
+  window.__flipFrame = {
+    shard: plan.shard,
+    tree: { trunk: plan.tree.trunk, trunkCells: trunkCells(plan.tree), leaves: plan.tree.leaves },
+    placed: built,
+    stand: plan.stand,
+    flipped: player.flipped,
+    grounded: player.grounded,
+    eye: player.eye(),
+  };
+  return plan;
 }
 
-function simulate(game, controls, seconds) {
-  const step = PHYSICS.fixedStep;
-  let t = 0;
-  while (t < seconds && game.mode === 'play') {
-    game.update(step, controls);
-    t += step;
-  }
-}
+// ------------------------------------------------------------------ ground scenes
 
-function flushChunks(view) {
-  while (view.world.dirty.size > 0) view.refreshChunks(9999);
-}
-
-/** A level patch of grassy ground near (nearX, nearZ): centre, surface height and its size. */
-function findFlatPatch(world, nearX, nearZ) {
+/** A level patch of turf near a point: its centre column and the height of its surface. */
+function pickGrassSite(world, nearX, nearZ) {
   for (let radius = 0; radius < 16; radius += 1) {
     for (let dz = -radius; dz <= radius; dz += 1) {
       for (let dx = -radius; dx <= radius; dx += 1) {
@@ -106,153 +339,131 @@ function findFlatPatch(world, nearX, nearZ) {
         const z = nearZ + dz;
         let low = Infinity;
         let high = -Infinity;
-        let ok = true;
-        for (let ox = -2; ox <= 2 && ok; ox += 1) {
-          for (let oz = -2; oz <= 2 && ok; oz += 1) {
+        let level = true;
+        for (let ox = -2; ox <= 2 && level; ox += 1) {
+          for (let oz = -2; oz <= 2 && level; oz += 1) {
             const y = world.groundBelow(x + ox, z + oz);
-            if (y < 10) { ok = false; break; }
-            if (world.get(x + ox, y, z + oz) !== 1) { ok = false; break; }
-            if (world.get(x + ox, y + 1, z + oz) !== 0) { ok = false; break; }
-            if (world.get(x + ox, y + 2, z + oz) !== 0) { ok = false; break; }
+            if (y < 10 || world.get(x + ox, y, z + oz) !== 1) { level = false; break; }
+            if (world.get(x + ox, y + 1, z + oz) !== 0 || world.get(x + ox, y + 2, z + oz) !== 0) {
+              level = false;
+              break;
+            }
             low = Math.min(low, y);
             high = Math.max(high, y);
           }
         }
-        if (!ok || high - low > 1) continue;
-        // Keep the site out of a tree's shade so the shot is not a wall of trunk.
-        let clear = true;
-        for (let ox = -3; ox <= 3 && clear; ox += 1) {
-          for (let oz = -3; oz <= 3 && clear; oz += 1) {
-            for (let oy = 1; oy <= 4 && clear; oy += 1) {
+        if (!level || high - low > 1) continue;
+        let open = true;
+        for (let ox = -3; ox <= 3 && open; ox += 1) {
+          for (let oz = -3; oz <= 3 && open; oz += 1) {
+            for (let oy = 1; oy <= 4 && open; oy += 1) {
               const id = world.get(x + ox, high + oy, z + oz);
-              if (id === 4 || id === 5) clear = false;
+              if (id === WOOD || id === LEAVES) open = false;
             }
           }
         }
-        if (clear) return { x, z, y: high + 1 };
+        if (open) return { x, z, y: high + 1 };
       }
     }
   }
   return { x: nearX, z: nearZ, y: world.groundBelow(nearX, nearZ) + 1 };
 }
 
-function standAt(game, x, z, yaw, groundY = null) {
-  const surface = groundY ?? game.world.groundBelow(Math.floor(x), Math.floor(z));
+/** Stand a body on the ground at a point, with its feet on the surface. */
+function standOnTurf(game, x, z, yaw) {
+  const surface = game.world.groundBelow(Math.floor(x), Math.floor(z));
   const y = (surface > 0 ? surface + 1 : game.player.spawn.y) + PHYSICS.height / 2 + 0.02;
   game.player.placeAt(x, y, z, yaw);
   game.player.unstuck();
 }
 
-function mineBlock(game, x, y, z, wait = 0.24) {
+/** Stand-ins for the keyboard: what a player would hold, without a browser. */
+class StageControls {
+  constructor() {
+    this.queue = new Set();
+    this.look = { dx: 0, dy: 0 };
+    this.forward = 0;
+    this.strafe = 0;
+    this.digHeld = false;
+    this.placeHeld = false;
+    this.jump = false;
+  }
+
+  press(code) { this.queue.add(code); }
+  took(code) { return this.queue.delete(code); }
+  takeLook() { const look = this.look; this.look = { dx: 0, dy: 0 }; return look; }
+  move() { return { forward: this.forward, strafe: this.strafe }; }
+}
+
+/** Run the real rules for a stretch of seconds. */
+function advance(game, seconds, controls = null) {
+  const pad = controls ?? new StageControls();
+  let elapsed = 0;
+  while (elapsed < seconds && game.mode === 'play') {
+    game.update(PHYSICS.fixedStep, pad);
+    elapsed += PHYSICS.fixedStep;
+  }
+}
+
+/** Rebuild every chunk a staged edit dirtied. */
+function settleChunks(view) {
+  let guard = 0;
+  while (view.world.dirty.size > 0 && guard < 400) {
+    view.refreshChunks(9999);
+    guard += 1;
+  }
+}
+
+/** Aim at a block and mine it, letting the burst of dust play out. */
+function mineAimed(game, x, y, z) {
   game.lookAtBlock(x, y, z);
   game.tryMine();
-  if (wait > 0) simulate(game, new StageControls(), wait);
+  advance(game, 0.22);
 }
 
-function placeCell(game, x, y, z, slot) {
-  const placed = game.placeBlockAt(x, y, z, slot);
-  if (placed) game.time += 0;
-  return placed;
-}
+/**
+ * The play scene: a patch of turf with a two-deep trench cut into it and a small stone cairn
+ * stacked from the spoil beside it, framed from a step back.
+ */
+function stageWorkSite(game) {
+  game.start();
+  const site = pickGrassSite(game.world, 40, 45);
+  const ground = site.y - 1;
+  standOnTurf(game, site.x + 0.5, site.z + 3.3, 0);
+  advance(game, 0.35);
 
-/** The sky shard nearest the island's rim that hangs over walkable turf. */
-function shardOverTurf(game) {
-  const world = game.world;
-  let best = null;
-  let bestDistance = -1;
-  for (const [x, y, z] of world.shardBlocks) {
-    if (y < 40) continue;
-    const below = world.groundBelow(x, z);
-    if (below < 25 || world.get(x, below, z) !== 1) continue;
-    const distance = Math.hypot(x - 40, z - 40);
-    if (distance > bestDistance) {
-      bestDistance = distance;
-      best = { x, y, z, below };
-    }
-  }
-  if (best) return best;
-  const first = world.shardBlocks[0];
-  return { x: first[0], y: first[1], z: first[2], below: world.groundBelow(first[0], first[2]) };
-}
-
-/** Mine a little patch and raise a small stone cairn with a turf cap on it. */
-function buildWorkSite(game) {
-  const patch = findFlatPatch(game.world, 40, 45);
-  const ground = patch.y - 1;
-  standAt(game, patch.x + 0.5, patch.z + 3.3, 0);
-  simulate(game, new StageControls(), 0.35);
-
-  // Dig a three-wide trench two blocks deep, then stack the spoil into a cairn beside it.
   for (let dx = -1; dx <= 1; dx += 1) {
-    mineBlock(game, patch.x + dx, ground, patch.z, 0.2);
-    mineBlock(game, patch.x + dx, ground - 1, patch.z, 0.2);
+    mineAimed(game, site.x + dx, ground, site.z);
+    mineAimed(game, site.x + dx, ground - 1, site.z);
   }
-  placeCell(game, patch.x + 2, ground + 1, patch.z - 1, 1);
-  placeCell(game, patch.x + 2, ground + 2, patch.z - 1, 1);
-  placeCell(game, patch.x + 2, ground + 3, patch.z - 1, 2);
-  placeCell(game, patch.x - 2, ground + 1, patch.z - 1, 0);
-  placeCell(game, patch.x - 2, ground + 2, patch.z - 1, 3);
+  game.placeBlockAt(site.x + 2, ground + 1, site.z - 1, 1);
+  game.placeBlockAt(site.x + 2, ground + 2, site.z - 1, 1);
+  game.placeBlockAt(site.x + 2, ground + 3, site.z - 1, 2);
+  game.placeBlockAt(site.x - 2, ground + 1, site.z - 1, 0);
+  game.placeBlockAt(site.x - 2, ground + 2, site.z - 1, 3);
 
   game.time = 63;
-  // Let the mining dust settle, then frame the trench and the cairn from a step back.
-  simulate(game, new StageControls(), 1.4);
-  standAt(game, patch.x + 1.2, patch.z + 4.6, 0.22);
+  advance(game, 1.4);
+  standOnTurf(game, site.x + 1.2, site.z + 4.6, 0.22);
   game.player.pitch = -0.28;
   game.hit = game.aim();
-  flushChunks(game.view);
+  settleChunks(game.view);
   game.view.clearParticles();
   game.hud.toast('Mind the drop', 'Every isle floats — the mist below takes a heart');
   game.hud.update(game.snapshot());
-  return patch;
+  return site;
 }
 
-function stagePlay(game) {
-  game.start();
-  const patch = buildWorkSite(game);
-  game.hud.update(game.snapshot());
-  return patch;
+/** The title scene: a fresh world seen from the wide orbit above the main island. */
+function stageTitle(game, view) {
+  game.newRun();
+  view.buildAllChunks();
+  game.hud.showScreen('title');
+  game.titleAngle = 2.25;
 }
 
-function stageFlip(game) {
-  game.start();
-  const target = shardOverTurf(game);
-  standAt(game, target.x + 0.5, target.z + 0.5, 0, target.below);
-  simulate(game, new StageControls(), 0.5);
-  window.__stage = { target, start: { ...game.player.pos } };
-  game.flipGravity();
-  const controls = new StageControls();
-  let t = 0;
-  const trace = [];
-  while (!game.player.grounded && t < 6) {
-    game.update(PHYSICS.fixedStep, controls);
-    if (trace.length < 40) trace.push(Number(game.player.pos.y.toFixed(1)));
-    t += PHYSICS.fixedStep;
-  }
-  window.__stage.trace = trace;
-  window.__stage.end = { t: Number(t.toFixed(2)), pos: { ...game.player.pos }, grounded: game.player.grounded };
-  mineBlock(game, target.x, target.y, target.z, 0.3);
-
-  // Hang a little build off the ceiling to show that placing works upside down too.
-  for (let dz = -1; dz <= 1; dz += 1) placeCell(game, target.x + 1, target.y - 1, target.z + dz, 0);
-  placeCell(game, target.x + 1, target.y - 2, target.z, 1);
-
-  // Face in under the mirrored island: its turf ceiling above, the hanging forest further in,
-  // the rim and the open sky ahead.
-  game.time = 84;
-  const dx = target.x - 40;
-  const dz = target.z - 40;
-  game.player.yaw = Math.atan2(-dx, -dz) + 0.3;
-  game.player.pitch = 0.12;
-  game.hit = game.aim();
-  simulate(game, new StageControls(), 0.12);
-  flushChunks(game.view);
-  game.view.clearParticles();
-  game.hud.update(game.snapshot());
-  game.hud.toast('On the underside of the sky island', 'Dig the glowing sky-shards out of the ceiling');
-  return target;
-}
-
-function stageEnd(game) {
+/** The win scene: all eight shards gathered, with the score card up. */
+function stageVictory(game) {
   game.start();
   game.shards = 8;
   game.hearts = 4;
@@ -264,26 +475,21 @@ function stageEnd(game) {
 }
 
 /**
- * Stage the named scene. The world and rules are real; only the controls are scripted, and the
- * scene is left in a state main.js can render as-is.
+ * Stage the named scene. The world and the rules are real; only the controls are scripted, and the
+ * scene is left in a state main.js can render as it stands.
  */
 export function stageShot(name, game, view) {
   if (name === 'start') {
-    game.newRun();
-    view.buildAllChunks();
-    game.hud.showScreen('title');
-    game.titleAngle = 2.25;
+    stageTitle(game, view);
     return;
   }
   if (name === 'flip') {
-    stageFlip(game);
+    if (!stageCeilingPerch(game)) stageTitle(game, view);
     return;
   }
   if (name === 'end') {
-    stageEnd(game);
+    stageVictory(game);
     return;
   }
-  stagePlay(game);
+  stageWorkSite(game);
 }
-
-export { SHARD };

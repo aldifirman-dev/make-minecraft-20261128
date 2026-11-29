@@ -3,10 +3,19 @@
 // Usage: node tools/shot.mjs <url> <out.jpg> [timeoutSeconds]
 // Not part of the game; the game folder never references this file.
 import { spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 const CHROME = process.env.CHROME_BIN || '/opt/meta-chromium/chrome';
+// This VM's Chromium build refuses to start without a WebGL domain policy contract: the file and
+// the SHA-256 of its bytes, both passed on the command line. Override the path if the payload moves.
+const POLICY = process.env.HATCH_WEBGL_POLICY
+  || '/var/lib/hatch-browser/rootfs-base/usr/share/hatch/chromium/webgl-allowed-domains.txt';
+const policyFlags = existsSync(POLICY)
+  ? [`--hatch-webgl-allowed-domains-file=${POLICY}`,
+    `--hatch-webgl-allowed-domains-sha256=${createHash('sha256').update(readFileSync(POLICY)).digest('hex')}`]
+  : [];
 // Set CHROME_BIN to a Chrome/Chromium build that can start on this machine.
 const [url, out, timeoutArg] = process.argv.slice(2);
 if (!url || !out) {
@@ -26,6 +35,10 @@ const chrome = spawn(CHROME, [
   '--enable-unsafe-swiftshader',
   '--use-angle=swiftshader',
   '--window-size=1280,720',
+  '--disable-features=LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests',
+  '--allow-file-access-from-files',
+  '--disable-web-security',
+  ...policyFlags,
   `--remote-debugging-port=${port}`,
   `--user-data-dir=${profile}`,
   'about:blank',

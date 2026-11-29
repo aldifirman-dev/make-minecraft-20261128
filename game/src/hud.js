@@ -1,40 +1,42 @@
-// The browser-side interface: shard goal, hearts, clock, gravity pointer, hotbar, crosshair,
-// messages, damage vignette, and the title, pause, win and lose screens. It reads a plain snapshot
-// of the run and never changes the rules.
-import { BLOCKS, HOTBAR, RULES } from './config.js';
+// The browser-side interface: the shard goal, hearts, clock, gravity banner, hotbar, crosshair,
+// toast messages, damage vignette, and the title, pause, win and lose screens. It reads a plain
+// snapshot of the run and changes no rule; the only input it sends back is a hotbar pick.
+import { BLOCKS, HOTBAR } from './config.js';
 
-const $ = (id) => document.getElementById(id);
+const byId = (id) => document.getElementById(id);
 
+/** Seconds as mm:ss. */
 function clock(seconds) {
-  const total = Math.max(0, Math.floor(seconds));
-  const minutes = Math.floor(total / 60);
-  const rest = total % 60;
-  return `${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}`;
+  const whole = Math.max(0, Math.floor(seconds));
+  return `${String(Math.floor(whole / 60)).padStart(2, '0')}:${String(whole % 60).padStart(2, '0')}`;
 }
 
 export class Hud {
   constructor() {
-    this.root = $('hud');
-    this.shardCount = $('shard-count');
-    this.hearts = $('hearts');
-    this.timer = $('timer');
-    this.gravity = $('gravity');
-    this.toastEl = $('toast');
-    this.vignette = $('vignette');
-    this.voidWarn = $('void-warn');
-    this.hotbar = $('hotbar');
-    this.flipButton = $('flip-btn');
+    this.root = byId('hud');
+    this.shardCount = byId('shard-count');
+    this.hearts = byId('hearts');
+    this.timer = byId('timer');
+    this.gravity = byId('gravity');
+    this.gravBox = byId('grav-box');
+    this.toastEl = byId('toast');
+    this.vignette = byId('vignette');
+    this.voidWarn = byId('void-warn');
+    this.hotbar = byId('hotbar');
+    this.flipButton = byId('flip-btn');
     this.screens = {
-      title: $('title-screen'),
-      pause: $('pause-screen'),
-      win: $('win-screen'),
-      lose: $('lose-screen'),
+      title: byId('title-screen'),
+      pause: byId('pause-screen'),
+      win: byId('win-screen'),
+      lose: byId('lose-screen'),
     };
     this.slots = [];
-    this.slotIndex = 0;
     this.onSelect = null;
     this.toastTimer = 0;
+    this.hurtTimer = 0;
     this.buildHotbar();
+    this.addFootingNote();
+    this.addSoundNote();
   }
 
   buildHotbar() {
@@ -60,11 +62,28 @@ export class Hud {
     });
   }
 
+  /** The line under the gravity pointer that says what the flip means for your feet. */
+  addFootingNote() {
+    this.footing = document.createElement('div');
+    this.footing.id = 'footing';
+    this.footing.style.cssText = 'margin-top:4px;font-size:10px;letter-spacing:1.6px;color:#9fb4c2;text-transform:uppercase';
+    this.gravBox.append(this.footing);
+  }
+
+  /** A quiet reminder that the mix has a key of its own. */
+  addSoundNote() {
+    this.sound = document.createElement('div');
+    this.sound.id = 'sound-note';
+    this.sound.style.cssText = 'margin-top:3px;font-size:10px;letter-spacing:1.2px;color:#6f8896';
+    this.sound.textContent = 'M · sound';
+    this.gravBox.append(this.sound);
+  }
+
   showScreen(name) {
-    for (const [key, element] of Object.entries(this.screens)) {
-      element.classList.toggle('hidden', key !== name);
+    for (const [screen, element] of Object.entries(this.screens)) {
+      element.classList.toggle('hidden', screen !== name);
     }
-    // The HUD stays up while paused so the on-screen flip button can be reached.
+    // Keep the HUD and the flip button up while paused, so the button stays clickable.
     this.root.classList.toggle('hidden', !['play', 'paused'].includes(name));
     this.flipButton.classList.toggle('hidden', !['play', 'paused'].includes(name));
     if (name !== 'play') {
@@ -86,8 +105,13 @@ export class Hud {
     this.gravity.innerHTML = run.flipped
       ? '<span class="arrow">▲</span> GRAVITY UP'
       : '<span class="arrow">▼</span> GRAVITY DOWN';
-    if (run.flipped) this.gravity.title = 'Your feet rest on the sky island above';
-    this.slotIndex = run.slot;
+    this.gravity.title = run.flipped
+      ? 'The sky island is the floor now'
+      : 'The isles are the floor';
+    this.footing.textContent = run.flipped
+      ? 'feet on the turf ceiling · build upside down'
+      : 'feet on the isles';
+    this.footing.style.color = run.flipped ? '#ff8ad8' : '#9fb4c2';
     this.slots.forEach((slot, index) => {
       const id = HOTBAR[index];
       const count = run.inventory[id] ?? 0;
@@ -97,11 +121,12 @@ export class Hud {
     });
   }
 
+  /** A short message above the hotbar, with an optional second line. */
   toast(text, hint = '') {
     this.toastEl.innerHTML = hint ? `${text}<span class="hint">${hint}</span>` : text;
     this.toastEl.classList.add('show');
     clearTimeout(this.toastTimer);
-    this.toastTimer = setTimeout(() => this.toastEl.classList.remove('show'), 2600);
+    this.toastTimer = setTimeout(() => this.toastEl.classList.remove('show'), 2800);
   }
 
   flashHurt() {
@@ -115,17 +140,18 @@ export class Hud {
   }
 
   showWin(stats) {
-    $('win-score').textContent = String(stats.score);
-    $('win-time').textContent = clock(stats.time);
-    $('win-hearts').textContent = String(stats.hearts);
-    $('win-dug').textContent = String(stats.dug);
+    byId('win-score').textContent = String(stats.score);
+    byId('win-time').textContent = clock(stats.time);
+    byId('win-hearts').textContent = String(stats.hearts);
+    byId('win-dug').textContent = String(stats.dug);
     this.showScreen('win');
   }
 
   showLose(stats) {
-    $('lose-shards').textContent = String(stats.shards);
-    $('lose-time').textContent = clock(stats.time);
-    $('lose-dug').textContent = String(stats.dug);
+    byId('lose-shards').textContent = String(stats.shards);
+    byId('lose-time').textContent = clock(stats.time);
+    byId('lose-dug').textContent = String(stats.dug);
     this.showScreen('lose');
   }
 }
+

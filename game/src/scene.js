@@ -1,41 +1,47 @@
-// Everything the eye sees: the Three.js renderer and camera, the gradient sky, fog and lights, a
-// mesh per chunk that is rebuilt when its blocks change, the block highlight, shard halos and the
-// little cube bursts that fly off a mined block.
+// Everything the eye sees: the Three.js renderer and camera, the painted sky, fog and lights, a mesh
+// per chunk rebuilt when its blocks change, the block highlight, the sky-shards' halos and their
+// glow, and the little cube bursts that fly off a mined block.
+//
+// Each sky-shard carries two lights of its own: a tight point light just under it that makes the
+// ceiling turf around the crystal bloom, and the halo sprite that marks it from far away. A broader,
+// very soft light under the sky island lifts the whole ceiling out of black without flattening it.
 import * as THREE from '../vendor/three.module.min.js';
 import { BLOCKS, COLORS, WORLD } from './config.js';
 import { buildAtlas } from './textures.js';
 import { buildChunk } from './mesher.js';
 import { CHUNKS_X, CHUNKS_Y, CHUNKS_Z } from './world.js';
 
-function skyTexture() {
+/** A vertical gradient painted into a thin canvas, wrapped round the sky sphere. */
+function paintSky() {
   const canvas = document.createElement('canvas');
   canvas.width = 8;
   canvas.height = 256;
-  const ctx = canvas.getContext('2d');
-  const gradient = ctx.createLinearGradient(0, 0, 0, 256);
-  gradient.addColorStop(0, '#3f6b9e');
-  gradient.addColorStop(0.42, '#8fb6d6');
-  gradient.addColorStop(0.62, '#d7e6ea');
-  gradient.addColorStop(1, '#f3e2cd');
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, 8, 256);
+  const paint = canvas.getContext('2d');
+  const wash = paint.createLinearGradient(0, 0, 0, 256);
+  wash.addColorStop(0, '#3f6b9e');
+  wash.addColorStop(0.42, '#8fb6d6');
+  wash.addColorStop(0.62, '#d7e6ea');
+  wash.addColorStop(1, '#f3e2cd');
+  paint.fillStyle = wash;
+  paint.fillRect(0, 0, 8, 256);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
 }
 
-function glowTexture() {
+/** A soft radial sprite: white core, mint body, nothing at the rim. */
+function paintHalo() {
   const canvas = document.createElement('canvas');
   canvas.width = 64;
   canvas.height = 64;
-  const ctx = canvas.getContext('2d');
-  const gradient = ctx.createRadialGradient(32, 32, 2, 32, 32, 31);
-  gradient.addColorStop(0, 'rgba(255,255,255,1)');
-  gradient.addColorStop(0.25, 'rgba(160,255,246,0.85)');
-  gradient.addColorStop(0.6, 'rgba(110,220,255,0.25)');
-  gradient.addColorStop(1, 'rgba(110,220,255,0)');
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, 64, 64);
+  const paint = canvas.getContext('2d');
+  const glow = paint.createRadialGradient(32, 32, 1, 32, 32, 31);
+  glow.addColorStop(0, 'rgba(255,255,255,1)');
+  glow.addColorStop(0.22, 'rgba(170,255,248,0.9)');
+  glow.addColorStop(0.55, 'rgba(105,220,255,0.32)');
+  glow.addColorStop(1, 'rgba(105,220,255,0)');
+  paint.fillStyle = glow;
+  paint.fillRect(0, 0, 64, 64);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
@@ -54,21 +60,25 @@ export class View {
     this.camera = new THREE.PerspectiveCamera(74, window.innerWidth / window.innerHeight, 0.08, 500);
     this.camera.rotation.order = 'YXZ';
 
-    const sky = new THREE.Mesh(
+    this.scene.add(new THREE.Mesh(
       new THREE.SphereGeometry(320, 24, 16),
-      new THREE.MeshBasicMaterial({ map: skyTexture(), side: THREE.BackSide, fog: false, depthWrite: false }),
-    );
-    this.scene.add(sky);
+      new THREE.MeshBasicMaterial({ map: paintSky(), side: THREE.BackSide, fog: false, depthWrite: false }),
+    ));
 
-    const hemi = new THREE.HemisphereLight(0xeaf6ff, 0x93a3ad, 1.15);
-    this.scene.add(hemi);
-    const sun = new THREE.DirectionalLight(0xfff1d6, 1.25);
+    this.scene.add(new THREE.HemisphereLight(0xeaf6ff, 0x93a3ad, 1.12));
+    const sun = new THREE.DirectionalLight(0xfff1d6, 1.22);
     sun.position.set(60, 120, 40);
     this.scene.add(sun);
-    // A softer light from below keeps the sky island's underside readable rather than black.
-    const uplight = new THREE.DirectionalLight(0xdceaf5, 0.65);
-    uplight.position.set(-30, -80, 20);
-    this.scene.add(uplight);
+    // The underside of a floating island gets no sun at all, so a pale uplight stands in for the
+    // light a sky would bounce off the clouds.
+    const bounce = new THREE.DirectionalLight(0xdceaf5, 0.68);
+    bounce.position.set(-30, -80, 20);
+    this.scene.add(bounce);
+    // A wide, faint mint wash under the mirrored island: the ceiling reads as a lit place rather
+    // than a silhouette, and the shard lights below sit on top of it.
+    this.ceilingWash = new THREE.PointLight(0xa9f4ff, 7, 52, 2);
+    this.ceilingWash.position.set(WORLD.sizeX / 2, 56, WORLD.sizeZ / 2);
+    this.scene.add(this.ceilingWash);
 
     this.atlas = buildAtlas();
     this.terrainMaterial = new THREE.MeshLambertMaterial({ map: this.atlas, vertexColors: true });
@@ -79,12 +89,14 @@ export class View {
     });
 
     this.chunks = new Map();
-    this.haloTexture = glowTexture();
+    this.haloTexture = paintHalo();
     this.halos = new Map();
+    this.haloLights = new Map();
+    this.glowPulse = 0;
     for (const [x, y, z] of world.shardBlocks) this.addHalo(x, y, z);
 
-    const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.008, 1.008, 1.008));
-    this.highlight = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({
+    const frame = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.008, 1.008, 1.008));
+    this.highlight = new THREE.LineSegments(frame, new THREE.LineBasicMaterial({
       color: 0xf4ffff, transparent: true, opacity: 0.75, depthTest: true,
     }));
     this.highlight.visible = false;
@@ -106,34 +118,51 @@ export class View {
 
   materialFor(color) {
     if (!this.particleMaterials.has(color)) {
-      const material = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1 });
-      this.particleMaterials.set(color, material);
+      this.particleMaterials.set(color, new THREE.MeshBasicMaterial({
+        color, transparent: true, opacity: 1,
+      }));
     }
     return this.particleMaterials.get(color);
   }
 
+  /**
+   * Hang a shard's halo and its glow light: the sprite says "look here" from across the isles, the
+   * point light spills cool white onto the turf ceiling and the player standing under it.
+   */
   addHalo(x, y, z) {
     const key = `${x},${y},${z}`;
+    if (this.halos.has(key)) return;
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
       map: this.haloTexture, color: COLORS.shard, transparent: true,
-      blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.9,
+      blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.86,
     }));
     sprite.position.set(x + 0.5, y + 0.5, z + 0.5);
-    sprite.scale.set(2.6, 2.6, 1);
+    sprite.scale.set(3.1, 3.1, 1);
     this.scene.add(sprite);
     this.halos.set(key, sprite);
+
+    const lamp = new THREE.PointLight(COLORS.shard, 11, 13, 2);
+    lamp.position.set(x + 0.5, y - 0.35, z + 0.5);
+    this.scene.add(lamp);
+    this.haloLights.set(key, lamp);
   }
 
   removeHalo(x, y, z) {
     const key = `${x},${y},${z}`;
     const sprite = this.halos.get(key);
-    if (!sprite) return;
-    this.scene.remove(sprite);
-    sprite.material.dispose();
-    this.halos.delete(key);
+    if (sprite) {
+      this.scene.remove(sprite);
+      sprite.material.dispose();
+      this.halos.delete(key);
+    }
+    const lamp = this.haloLights.get(key);
+    if (lamp) {
+      this.scene.remove(lamp);
+      this.haloLights.delete(key);
+    }
   }
 
-  /** Drop every chunk mesh (a new run regenerates the world under the same view). */
+  /** Drop every chunk mesh and every shard glow (a new run regenerates the world under this view). */
   clearChunks() {
     for (const entry of this.chunks.values()) {
       for (const mesh of entry.meshes) {
@@ -147,12 +176,14 @@ export class View {
       sprite.material.dispose();
     }
     this.halos.clear();
+    for (const lamp of this.haloLights.values()) this.scene.remove(lamp);
+    this.haloLights.clear();
   }
 
   buildChunkAt(key) {
     const [cx, cy, cz] = key.split(',').map(Number);
     const previous = this.chunks.get(key);
-    const result = buildChunk(this.world, cx, cy, cz);
+    const built = buildChunk(this.world, cx, cy, cz);
     if (previous) {
       for (const mesh of previous.meshes) {
         this.scene.remove(mesh);
@@ -161,19 +192,20 @@ export class View {
       this.chunks.delete(key);
     }
     const meshes = [];
-    if (result.terrain) {
-      const mesh = new THREE.Mesh(result.terrain, this.terrainMaterial);
+    if (built.terrain) {
+      const mesh = new THREE.Mesh(built.terrain, this.terrainMaterial);
       mesh.name = `chunk ${key}`;
       this.scene.add(mesh);
       meshes.push(mesh);
     }
-    if (result.glow) {
-      const mesh = new THREE.Mesh(result.glow, this.glowMaterial);
+    if (built.glow) {
+      const mesh = new THREE.Mesh(built.glow, this.glowMaterial);
+      mesh.name = `shards ${key}`;
       this.scene.add(mesh);
       meshes.push(mesh);
     }
-    if (result.water) {
-      const mesh = new THREE.Mesh(result.water, this.waterMaterial);
+    if (built.water) {
+      const mesh = new THREE.Mesh(built.water, this.waterMaterial);
       mesh.renderOrder = 2;
       this.scene.add(mesh);
       meshes.push(mesh);
@@ -181,19 +213,19 @@ export class View {
     if (meshes.length) this.chunks.set(key, { meshes });
   }
 
-  /** Build every chunk the world dirtied, up to `budget` chunks this call. */
+  /** Rebuild up to `budget` of the chunks the last edits dirtied. */
   refreshChunks(budget = 4) {
-    let built = 0;
+    let done = 0;
     for (const key of this.world.dirty) {
       this.world.dirty.delete(key);
       this.buildChunkAt(key);
-      built += 1;
-      if (built >= budget) break;
+      done += 1;
+      if (done >= budget) break;
     }
-    return built;
+    return done;
   }
 
-  /** Build all non-empty chunks in one go (used before a screenshot is staged). */
+  /** Build every non-empty chunk at once (before a screenshot is framed). */
   buildAllChunks() {
     this.world.dirty.clear();
     for (let cy = 0; cy < CHUNKS_Y; cy += 1) {
@@ -228,7 +260,6 @@ export class View {
         vy: 1.5 + Math.random() * 3.4,
         vz: (Math.random() - 0.5) * 3.2,
         life: 0.55 + Math.random() * 0.3,
-        max: 0.85,
       });
     }
     while (this.particles.length > 70) {
@@ -239,34 +270,38 @@ export class View {
   }
 
   clearParticles() {
-    for (const p of this.particles) {
-      this.scene.remove(p.mesh);
-      p.mesh.material.dispose();
+    for (const particle of this.particles) {
+      this.scene.remove(particle.mesh);
+      particle.mesh.material.dispose();
     }
     this.particles.length = 0;
   }
 
   updateParticles(dt, gravitySign = -1) {
     for (let i = this.particles.length - 1; i >= 0; i -= 1) {
-      const p = this.particles[i];
-      p.life -= dt;
-      if (p.life <= 0) {
-        this.scene.remove(p.mesh);
-        p.mesh.material.dispose();
+      const particle = this.particles[i];
+      particle.life -= dt;
+      if (particle.life <= 0) {
+        this.scene.remove(particle.mesh);
+        particle.mesh.material.dispose();
         this.particles.splice(i, 1);
         continue;
       }
-      p.vy -= 22 * dt * -gravitySign;
-      p.mesh.position.x += p.vx * dt;
-      p.mesh.position.y += p.vy * dt;
-      p.mesh.position.z += p.vz * dt;
-      p.mesh.material.opacity = Math.min(1, p.life / 0.35);
-      p.mesh.rotation.x += dt * 4;
-      p.mesh.rotation.y += dt * 3;
+      particle.vy -= 22 * dt * -gravitySign;
+      particle.mesh.position.x += particle.vx * dt;
+      particle.mesh.position.y += particle.vy * dt;
+      particle.mesh.position.z += particle.vz * dt;
+      particle.mesh.material.opacity = Math.min(1, particle.life / 0.35);
+      particle.mesh.rotation.x += dt * 4;
+      particle.mesh.rotation.y += dt * 3;
     }
   }
 
   render() {
+    // The halos breathe a little, so a lodged shard flickers like something alive.
+    this.glowPulse += 1 / 60;
+    const breath = 0.8 + Math.sin(this.glowPulse * 1.9) * 0.12;
+    for (const sprite of this.halos.values()) sprite.material.opacity = breath;
     this.renderer.render(this.scene, this.camera);
   }
 
